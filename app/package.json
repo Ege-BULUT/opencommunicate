@@ -1,7 +1,7 @@
 {
   "name": "@opencommunicate/app",
   "private": true,
-  "version": "0.9.11",
+  "version": "0.10.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,6 +17,7 @@
     "vite": "^8.3.1"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "^1.4.0",
     "@capacitor-community/text-to-speech": "^8.0.2",
     "@capacitor/android": "^8.5.2",
     "@capacitor/app": "^8.1.1",
@@ -27,9 +28,16 @@
     "@capacitor/share": "^8.0.2",
     "@capgo/capacitor-speech-recognition": "^8.4.4",
     "@huggingface/transformers": "^4.3.1",
+    "docx-preview": "^0.4.1",
+    "jszip": "^3.10.2",
+    "lz-string": "^1.5.0",
     "marked": "^18.1.2",
     "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
+    "pdfjs-dist": "^6.5.438",
+    "perfect-freehand": "^1.2.3",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "roughjs": "^4.6.6",
+    "ssf": "^0.11.2"
   }
 }

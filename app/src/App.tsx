@@ -5,10 +5,12 @@ import { notifyRecipients } from "../../core/src/notify.ts";
 import { INVITE_BASE, acceptInvitation, canAdmit, createInvite, decodeInvite, encodeInvite, inviteMessage, post, processInvites, read, whatsappLink, type InviteCode } from "../../core/src/invite.ts";
 import { Share } from "@capacitor/share";
 import { App as NativeApp } from "@capacitor/app";
-import { askNotifications, copiedImage, notify, openLink, pasteImage, pastedName, saveFile } from "./platform.ts";
+import { askNotifications, copiedImage, notify, openLink, openWith, pasteImage, pastedName, saveFile } from "./platform.ts";
 import { answerPasswordQuestions, backUp, keysFor, rememberPassword } from "./keys.ts";
 import { NoDictation, NoVoice, record, transcribe, warmUp, type Recording, dictate, dictationLang, installVoice, readAloud, setDictationLang, stopReading, whisperReady, type Dictation } from "./voice.ts";
-import { clearStored, describe, fetchFile, isLocal, kindOf, mediaModes, mimeOf, objectUrl, remember, setMediaMode, shrinkPhoto, storedSize, type MediaKind, type MediaMode, type VoiceFile } from "./media.ts";
+import { FileLook, FileName, FileStage } from "./files.tsx";
+import type { Look } from "./preview.ts";
+import { clearStored, describe, fetchFile, isLocal, kindOf, mediaModes, mimeOf, objectUrl, openType, previewKind, remember, setMediaMode, shrinkPhoto, storedSize, type MediaKind, type MediaMode, type VoiceFile } from "./media.ts";
 import { LANGS, LOCALE, S, lang, setLang, type Lang } from "./i18n.tsx";
 import { MessageText } from "./markdown.tsx";
 import { SaverOptions, clock, fullest, percent, readSaver, saving, warnLevel, writeSaver, type Saver } from "./quota.tsx";
@@ -1169,7 +1171,7 @@ function Chat({ session, onSession, onSignOut, chats, activity, onOpen, onAdd }:
     try {
       const sent = await bus.send(channel, me, text, payload, opts);
       const modes = mediaModes();
-      sent.files?.forEach((f, i) => { const k = kindOf(f); remember(f.path, payload[i].data, !!k && modes[k] === "save"); });
+      sent.files?.forEach((f, i) => { remember(f.path, payload[i].data, modes[kindOf(f) ?? "file"] === "save"); });
       watcher.seen.add(msgPath(sent));
       setMessages((prev) => ({ ...prev, [channel]: [...(prev[channel] ?? []).filter((x) => x.id !== draft.id), sent].sort((a, b) => a.id.localeCompare(b.id)) }));
       notifyRecipients(sent, me, devices, groups).catch(() => {});
@@ -1892,7 +1894,8 @@ function MessageList({ list, me, bus, devices, authors, loading, earlier, ticks,
 }
 
 /** Images and videos: a blurred ~1 KB preview with the size until downloaded, then the real thing in the chat.
- *  Other files: a download button. */
+ *  Other files: a card with a look at what is in them, which opens them in the app; one the app can't show opens in
+ *  another app (phone) or is saved. */
 function Attachment({ file, bus }: { file: FileRef; bus: Bus }) {
   const kind = kindOf(file);
   const [url, setUrl] = useState<string | null>(null);
@@ -1900,7 +1903,7 @@ function Attachment({ file, bus }: { file: FileRef; bus: Bus }) {
   const [error, setError] = useState("");
   const [zoom, setZoom] = useState(false);
   const [play, setPlay] = useState(false); // a voice message tapped open plays at once
-  const keep = !!kind && mediaModes()[kind] === "save";
+  const keep = mediaModes()[kind ?? "file"] === "save";
   const load = async () => {
     if (!file.path) return null;
     setBusy(true); setError("");
@@ -1909,7 +1912,9 @@ function Attachment({ file, bus }: { file: FileRef; bus: Bus }) {
     finally { setBusy(false); }
   };
   const show = async () => { const data = await load(); if (data) setUrl(objectUrl(file.path, data, mimeOf(file))); };
-  const save = async () => { const data = await load(); if (data) await saveFile(file.name, data); };
+  const [saved, setSaved] = useState(false);
+  const hand = async (to: (data: Uint8Array) => Promise<unknown>) => { const data = await load(); try { if (data) await to(data); } catch (e) { setError((e as Error).message); } };
+  const save = () => hand(async (data) => { if (await saveFile(file.name, data, openType(file))) setSaved(true); });
   // already on this device (kept, or seen this session): no tap needed
   useEffect(() => {
     let live = true;
@@ -1918,21 +1923,33 @@ function Attachment({ file, bus }: { file: FileRef; bus: Bus }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.path]);
 
-  if (kind === "audio") return url
+  if (file.voice) return url
     ? <div className="voice-note"><audio controls autoPlay={play} src={url} />{file.dur ? <span className="muted small">{S.voiceSeconds(file.dur)}</span> : null}</div>
-    : <button className="attach voice-note" disabled={busy || !file.path} onClick={() => { setPlay(true); show(); }}>▶ {file.voice ? S.voiceMessage : file.name} <span className="muted">{file.dur ? `${S.voiceSeconds(file.dur)} · ` : ""}{size(file.size)}{busy ? ` · ${S.downloadingLower}` : ""}</span>{error && <span className="media-error">{error}</span>}</button>;
-  if (!kind) return (
-    <button className="attach" disabled={busy || !file.path} onClick={save}>
-      📎 {file.name} <span className="muted">{size(file.size)} · {busy ? S.downloadingLower : S.download}</span>
-    </button>
-  );
+    : <button className="attach voice-note" disabled={busy || !file.path} onClick={() => { setPlay(true); show(); }}>▶ {S.voiceMessage} <span className="muted">{file.dur ? `${S.voiceSeconds(file.dur)} · ` : ""}{size(file.size)}{busy ? ` · ${S.downloadingLower}` : ""}</span>{error && <span className="media-error">{error}</span>}</button>;
+  if (!kind || kind === "audio") {
+    const other = () => hand((data) => openWith(file.name, openType(file), data));
+    return <div className="file">
+      <button className="file-card" disabled={busy || !file.path} onClick={kind ? () => { setPlay(true); show(); } : previewKind(file) ? () => setZoom(true) : native() ? other : save} aria-label={`${file.name}, ${size(file.size)}`}>
+        <FileLook file={file} bus={bus} fresh={Number(zoom)} />
+        <FileName name={file.name} />
+        <span className="file-size">{size(file.size)}{busy ? ` · ${S.downloadingLower}` : ""}</span>
+      </button>
+      {kind && url && <audio controls autoPlay={play} src={url} />}
+      <div className="file-actions">
+        <button className="mini" disabled={busy || !file.path} onClick={save}>{saved ? S.savedToDownloads : S.saveToDevice}</button>
+        {native() && <button className="mini" disabled={busy || !file.path} onClick={other}>{S.openWith}</button>}
+      </div>
+      {error && <p className="error small">{error}</p>}
+      {zoom && <MediaViewer file={file} bus={bus} onClose={() => setZoom(false)} />}
+    </div>;
+  }
   const ratio = file.w && file.h ? Math.min(2, Math.max(0.5, file.w / file.h)) : kind === "video" ? 16 / 9 : 4 / 3;
   if (url) return (
     <div className="media">
       {kind === "image"
         ? <img className="attach-img" src={url} alt={file.name} onClick={() => setZoom(true)} />
         : <video className="attach-video" src={url} controls playsInline preload="metadata" />}
-      <div className="media-bar"><span className="muted small">{file.name} · {size(file.size)}</span><button className="mini" disabled={busy} onClick={save}>{S.saveToDevice}</button></div>
+      <div className="media-bar"><span className="muted small">{file.name} · {size(file.size)}</span><button className="mini" disabled={busy} onClick={save}>{saved ? S.savedToDownloads : S.saveToDevice}</button></div>
       {zoom && <Lightbox url={url} name={file.name} onSave={save} onClose={() => setZoom(false)} />}
     </div>
   );
@@ -1948,7 +1965,7 @@ function Attachment({ file, bus }: { file: FileRef; bus: Bus }) {
 /** An image full screen. The wheel, a pinch or a double tap zooms in on the point under it; once zoomed in, a drag
  *  moves it about. A tap beside it, Escape or back closes it. It goes on the page itself: inside the message, the
  *  bubble's own drag (to reply) would carry it along and take its presses. */
-function Lightbox({ url, name, video, error, onSave, onShow, onClose }: { url: string | null; name: string; video?: boolean; error?: string; onSave: () => void; onShow?: () => void; onClose: () => void }) {
+function Lightbox({ url, name, video, error, papers, onSave, onOther, onShow, onClose }: { url: string | null; name: string; video?: boolean; error?: string; papers?: ReactNode; onSave?: () => void; onOther?: () => void; onShow?: () => void; onClose: () => void }) {
   useBack(true, onClose);
   const stage = useRef<HTMLDivElement>(null);
   const img = useRef<HTMLImageElement>(null);
@@ -1965,14 +1982,14 @@ function Lightbox({ url, name, video, error, onSave, onShow, onClose }: { url: s
     return { s, x: within(px + dx - cx - f * (px - cx - v.x), img.current!.offsetWidth), y: within(py + dy - cy - f * (py - cy - v.y), img.current!.offsetHeight) };
   });
   useEffect(() => {
-    const el = stage.current!;
+    const el = stage.current;
     const wheel = (e: WheelEvent) => { e.preventDefault(); zoom(Math.exp(-e.deltaY * (e.deltaMode ? 40 : 1) * (e.ctrlKey ? 0.01 : 0.002)), e.clientX, e.clientY); }; // ctrl: a trackpad's pinch
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    el.addEventListener("wheel", wheel, { passive: false });
+    el?.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("keydown", key);
-    return () => { el.removeEventListener("wheel", wheel); window.removeEventListener("keydown", key); };
+    return () => { el?.removeEventListener("wheel", wheel); window.removeEventListener("keydown", key); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose]);
+  }, [onClose, !papers]);
   const down = (e: React.PointerEvent) => {
     if (e.button) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -2002,15 +2019,16 @@ function Lightbox({ url, name, video, error, onSave, onShow, onClose }: { url: s
   };
   const stop = (e: SyntheticEvent) => e.stopPropagation();
   return createPortal(
-    <div className="lightbox" onClick={stop} onContextMenu={stop} onPointerDown={stop} onPointerMove={stop} onPointerUp={stop} onTouchStart={stop} onTouchMove={stop} onTouchEnd={stop}>
-      <div ref={stage} className={`lightbox-stage${view.s > 1 ? " zoomed" : ""}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={(e) => points.current.delete(e.pointerId)}>
+    <div className={`lightbox${papers ? " with-papers" : ""}`} role="dialog" aria-label={name} onClick={stop} onContextMenu={stop} onPointerDown={stop} onPointerMove={stop} onPointerUp={stop} onTouchStart={stop} onTouchMove={stop} onTouchEnd={stop}>
+      {papers ?? <div ref={stage} className={`lightbox-stage${view.s > 1 ? " zoomed" : ""}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={(e) => points.current.delete(e.pointerId)}>
         {!url ? <p className="lightbox-note">{error || <><span className="spinner" aria-hidden="true" /> {S.downloading}</>}</p>
           : video ? <video src={url} controls autoPlay playsInline />
           : <img ref={img} src={url} alt={name} draggable={false} style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }} />}
-      </div>
+      </div>}
       <div className="actions">
         {onShow && <button className="ghost" onClick={onShow}>{S.showInChat}</button>}
-        <button className="ghost" disabled={!url} onClick={onSave}>{S.saveToDevice}</button><button className="ghost" onClick={onClose}>{S.close}</button>
+        {onOther && <button className="ghost" onClick={onOther}>{S.openWith}</button>}
+        {onSave && <button className="ghost" disabled={!url} onClick={onSave}>{S.saveToDevice}</button>}<button className="ghost" onClick={onClose}>{S.close}</button>
       </div>
     </div>,
     document.body,
@@ -2275,20 +2293,34 @@ function ChannelDialog({ channel, title, group, me, devices, quiet, pins, loaded
  * A chat's pinned messages in its details, newest pin first, as WhatsApp lists starred ones. A message still in
  * the loaded history opens there; an older one is fetched and opens in place, in full.
  */
-/** A photo or video of the chat full screen, from its details: downloaded as the chat would (kept on the device
- *  when Settings say so), with a button to the message it came in. */
-function MediaViewer({ file, bus, onShow, onClose }: { file: FileRef; bus: Bus; onShow: () => void; onClose: () => void }) {
+/** A file of the chat full screen: downloaded as the chat would (kept on the device when Settings say so), from the
+ *  chat's details with a button to the message it came in. */
+function MediaViewer({ file, bus, onShow, onClose }: { file: FileRef; bus: Bus; onShow?: () => void; onClose: () => void }) {
   const kind = kindOf(file);
   const [url, setUrl] = useState<string | null>(null);
+  const [look, setLook] = useState<Look | null>(null);
   const [error, setError] = useState("");
-  const keep = !!kind && mediaModes()[kind] === "save";
+  const keep = mediaModes()[kind ?? "file"] === "save";
   useEffect(() => {
-    let live = true;
-    fetchFile(bus, file, keep).then((d) => { if (live) setUrl(objectUrl(file.path, d, mimeOf(file))); }, (e) => { if (live) setError((e as Error).message); });
-    return () => { live = false; };
+    let live = true, done: (() => void) | undefined;
+    (async () => {
+      try {
+        const d = await fetchFile(bus, file, keep);
+        if (kind) { if (live) setUrl(objectUrl(file.path, d, mimeOf(file))); return; }
+        const l = await (await import("./preview.ts")).look(file, d);
+        if (!live) return l.done?.();
+        done = l.done;
+        if (l.as === "picture") setUrl(l.url); else setLook(l);
+      } catch (e) { if (live) setError(kind || (e as Error).message === S.noPreview ? (e as Error).message : S.previewFailed((e as Error).message)); }
+    })();
+    return () => { live = false; done?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.path]);
-  const save = async () => { try { await saveFile(file.name, await fetchFile(bus, file, keep)); } catch (e) { setError((e as Error).message); } };
+  const other = async () => { try { await openWith(file.name, openType(file), await fetchFile(bus, file, keep)); } catch (e) { setError((e as Error).message); } };
+  if (!kind || kind === "audio") return <Lightbox url={url} name={file.name} error={error} onShow={onShow} onClose={onClose} onOther={native() ? other : undefined}
+    papers={look && look.as !== "picture" ? <FileStage look={look} file={file} note={size(file.size)} onClose={onClose} />
+      : kind && url ? <div className="papers sound"><FileLook file={file} bus={bus} /><FileName name={file.name} /><audio controls autoPlay src={url} /></div> : undefined} />;
+  const save = async () => { try { await saveFile(file.name, await fetchFile(bus, file, keep), openType(file)); } catch (e) { setError((e as Error).message); } };
   return <Lightbox url={url} name={file.name} video={kind === "video"} error={error} onSave={save} onShow={onShow} onClose={onClose} />;
 }
 
@@ -2310,7 +2342,7 @@ function MediaTile({ file, bus, onOpen }: { file: FileRef; bus: Bus; onOpen: () 
 }
 
 /** The chat's photos and videos, and its other files, newest first (WhatsApp's media, links and docs): from the
- *  messages loaded, older ones on request. A photo or video opens full screen; a file goes to its message. */
+ *  messages loaded, older ones on request. Each opens full screen; a file the app can't show goes to its message. */
 function MediaGallery({ list, bus, onShow, onOlder }: { list: Pending[]; bus: Bus; onShow: (id: string) => void; onOlder: () => Promise<number> }) {
   const [tab, setTab] = useState<"media" | "files">("media");
   const [open, setOpen] = useState<{ m: Message; f: FileRef } | null>(null);
@@ -2321,7 +2353,7 @@ function MediaGallery({ list, bus, onShow, onOlder }: { list: Pending[]; bus: Bu
   const isMedia = (f: FileRef) => { const k = kindOf(f); return k === "image" || k === "video"; };
   const media = all.filter((x) => isMedia(x.f)), files = all.filter((x) => !isMedia(x.f));
   const older = async () => { setBusy(true); setError(""); try { setLeft(await onOlder()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
-  const save = async (f: FileRef) => { setError(""); try { await saveFile(f.name, await fetchFile(bus, f, false)); } catch (e) { setError((e as Error).message); } };
+  const save = async (f: FileRef) => { setError(""); try { await saveFile(f.name, await fetchFile(bus, f, false), openType(f)); } catch (e) { setError((e as Error).message); } };
   return <>
     <h3>{S.mediaAndFiles}</h3>
     <div className="seg" role="tablist" aria-label={S.mediaAndFiles}>
@@ -2332,9 +2364,10 @@ function MediaGallery({ list, bus, onShow, onOlder }: { list: Pending[]; bus: Bu
       ? media.length ? <div className="gallery">{media.map(({ m, f }) => <MediaTile key={`${m.id}/${f.path}`} file={f} bus={bus} onOpen={() => setOpen({ m, f })} />)}</div> : <p className="muted small">{S.noMedia}</p>
       : files.length ? <div className="file-list">{files.map(({ m, f }) => (
           <div key={`${m.id}/${f.path}`} className="file-row">
-            <button className="file-body" onClick={() => onShow(m.id)} title={S.showInChat}>
-              <span className="row-label">{kindOf(f) === "audio" ? "🎤" : "📎"} {f.voice ? S.voiceMessage : f.name}</span>
-              <span className="muted small">{size(f.size)} · {when(m.ts)}</span>
+            <button className="file-body" onClick={() => (kindOf(f) || previewKind(f) ? setOpen({ m, f }) : onShow(m.id))}>
+              <FileLook file={f} bus={bus} />
+              <span className="file-words">{f.voice ? <span className="file-name">{S.voiceMessage}</span> : <FileName name={f.name} />}
+                <span className="muted small">{size(f.size)} · {when(m.ts)}</span></span>
             </button>
             <button className="mini" onClick={() => save(f)} title={S.saveToDevice} aria-label={`${S.saveToDevice}: ${f.name}`}>⬇</button>
           </div>
@@ -2536,8 +2569,8 @@ function Settings({ session, me, bus, problem, onMe, onSession, onClose, onSignO
           : <PasswordForm current={record} username={handle(me)} label={record ? S.changePassword : S.savePassword} onSave={async (pw) => { setRecord(await bus.setPassword(me, pw)); await backUp(bus, session.repo, me, pw); }} />}
         <h3>{S.media}</h3>
         <p className="small">{S.mediaHelp}</p>
-        {(["image", "video"] as const).map((k) => (
-          <label key={k} className="inline">{k === "image" ? S.images : S.videos}
+        {(["image", "video", "file"] as const).map((k) => (
+          <label key={k} className="inline">{k === "image" ? S.images : k === "video" ? S.videos : S.otherFiles}
             <select value={modes[k]} onChange={(e) => changeMode(k, e.target.value as MediaMode)}>
               <option value="save">{S.saveToDevice}</option>
               <option value="stream">{S.stream}</option>

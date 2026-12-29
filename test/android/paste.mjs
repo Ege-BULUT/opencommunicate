@@ -1,83 +1,16 @@
-// Pasting a copied image and zooming into one on an emulator, in a chat against the in-memory GitHub: the page's requests are caught
-// through Chrome DevTools (api.github.com goes to the fake, anything else fails), so nothing leaves the machine.
+// Pasting a copied image and zooming into one on an emulator, in a chat against the in-memory GitHub (chat.mjs).
 // The image is copied in Chrome, from a page this test serves, as a person would copy one in another app (an image
 // copied in the app's own WebView never reaches Android's clipboard). Install the debug APK, open Chrome once past
 // its first-run screens, then:
 //   node test/android/paste.mjs
 import http from "node:http";
-import { execFileSync } from "node:child_process";
-import { fakeGitHub } from "../fakegh.mjs";
-import { Bus, dmChannel } from "../../core/src/index.ts";
-import { setUpKeys } from "../../core/src/e2e.ts";
-const ADB = `${process.env.ANDROID_HOME ?? `${process.env.HOME}/Library/Android/sdk`}/platform-tools/adb`;
-const PKG = "com.egebulut.opencommunicate";
-const adb = (...a) => execFileSync(ADB, a, { encoding: "utf8", stdio: "pipe" }).trim();
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const results = [];
-const check = (name, ok, extra = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"} ${name}${extra ? ` — ${extra}` : ""}`); };
-
-const REPO = "ege/team-chat";
-const ege = { id: "7779", nick: "ege-bulut", kind: "person", login: "ege", joinedAt: "2026-10-01T00:00:00.000Z" };
-const agent = { id: "2082", nick: "claude-oc", kind: "agent", login: "ege", joinedAt: "2026-10-01T00:00:00.000Z" };
-const dm = dmChannel(ege.id, agent.id);
+import { PKG, adb, agent, bus, check, dm, done, ege, outside, results, run, send, shown, sleep } from "./chat.mjs";
+const PORT = Number(process.env.PORT ?? 8765);
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
-const server = http.createServer((req, res) => { res.writeHead(200, { "Content-Type": req.url === "/red.png" ? "image/png" : "text/html" }); res.end(req.url === "/red.png" ? PNG : "<img src=red.png>"); }).listen(8765, "127.0.0.1");
-const gh = fakeGitHub();
-const bus = new Bus({ repo: REPO, token: "t", fetch: gh.fetch });
-await bus.commit({
-  "opencommunicate.json": JSON.stringify({ protocol: 1, name: "team-chat", createdAt: "2026-10-01T00:00:00.000Z" }),
-  "devices/7779.json": JSON.stringify(ege), "devices/2082.json": JSON.stringify(agent), "channels/all/.keep": "",
-}, "setup");
-bus.keys = setUpKeys(bus, agent.id, { stored: null, save: () => {}, members: (ch) => bus.membersOf(ch) });
-await bus.keys;
-
-// the app with nothing stored; its background check gets an address that leads nowhere
-adb("shell", "pm", "clear", PKG);
-adb("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS"); // or Android asks over the app, which then can't read the clipboard
-execFileSync(ADB, ["shell", `run-as ${PKG} sh -c 'mkdir -p files && cat > files/oc-dev-api.txt'`], { input: "http://127.0.0.1:9" });
-adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1");
-let pid = "";
-for (let i = 0; i < 40 && !pid; i++) { await sleep(250); try { pid = adb("shell", "pidof", PKG); } catch { /* not yet */ } }
-await sleep(1500);
-adb("forward", "tcp:9333", `localabstract:webview_devtools_remote_${pid}`);
-let page;
-for (let i = 0; i < 40 && !page; i++) { try { page = (await (await fetch("http://127.0.0.1:9333/json")).json()).find((p) => p.type === "page"); } catch { await sleep(250); } } // the WebView's DevTools come up with the page
-const ws = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-let next = 1;
-const waiting = new Map();
-const send = (method, params = {}) => new Promise((r) => { const id = next++; waiting.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
-const run = (expression) => send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true })
-  .then((m) => m.result?.exceptionDetails ? { error: m.result.exceptionDetails.exception?.description ?? m.result.exceptionDetails.text } : m.result?.result?.value);
-const outside = [], calls = [];
-ws.addEventListener("message", async (e) => {
-  const m = JSON.parse(e.data);
-  if (m.id) return waiting.get(m.id)?.(m);
-  if (m.method !== "Fetch.requestPaused") return;
-  const { requestId, request } = m.params;
-  const u = new URL(request.url);
-  if (u.hostname === "localhost") return send("Fetch.continueRequest", { requestId });
-  if (u.hostname !== "api.github.com") { outside.push(request.url); return send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }); }
-  const cors = [{ name: "access-control-allow-origin", value: "*" }, { name: "access-control-expose-headers", value: "etag" }];
-  if (request.method === "OPTIONS") return send("Fetch.fulfillRequest", { requestId, responseCode: 204, responseHeaders: [...cors, { name: "access-control-allow-methods", value: "GET, POST, PATCH, PUT, DELETE" }, { name: "access-control-allow-headers", value: Object.entries(request.headers).find(([k]) => k.toLowerCase() === "access-control-request-headers")?.[1] ?? "*" }] });
-  const body = request.postDataEntries ? Buffer.concat(request.postDataEntries.map((p) => Buffer.from(p.bytes ?? "", "base64"))).toString() : request.postData ?? "";
-  const r = await gh.handle(request.method, request.url, Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k.toLowerCase(), v])), body);
-  calls.push(`${request.method} ${u.pathname}${u.search} ${body.length} -> ${r.status}`);
-  send("Fetch.fulfillRequest", { requestId, responseCode: r.status, responseHeaders: [...Object.entries(r.headers ?? {}).map(([name, value]) => ({ name, value: String(value) })), ...cors], body: Buffer.from(r.body ?? "").toString("base64") });
-});
-await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+const server = http.createServer((req, res) => { res.writeHead(200, { "Content-Type": req.url === "/red.png" ? "image/png" : "text/html" }); res.end(req.url === "/red.png" ? PNG : "<img src=red.png>"); }).listen(PORT, "127.0.0.1");
 
 let chromeTab; // closed at the end, or the next run would find it, in the background
 try {
-  // signed in to the fake chat, then the page again
-  const session = { repo: REPO, token: "t", device: ege, source: "app", account: "ege" };
-  await run(`localStorage.setItem("oc.chats", ${JSON.stringify(JSON.stringify({ chats: [session], active: REPO, savedAt: Date.now() }))}); localStorage.setItem("oc.auth", ${JSON.stringify(JSON.stringify({ ege: { token: "t", at: Date.now() } }))}); location.reload(); 1`);
-  for (let i = 0; i < 100 && !gh.files("keys")?.["keys/7779.json"]; i++) await sleep(200);
-  await sleep(1000);
-  const shown = `document.querySelector(".layout.view-chat .composer textarea")?.getBoundingClientRect().width > 0`;
-  for (let i = 0; i < 40 && !(await run(shown)); i++) { await run(`[...document.querySelectorAll("button.row")].find((b) => b.textContent.includes("claude-oc"))?.click(); 1`); await sleep(250); }
-  check("the DM is open", await run(shown));
-
   // the image full screen: two fingers spread apart zoom it in, a tap on Close closes it
   await bus.send(dm, agent, "a photo", [{ name: "photo.png", type: "image/png", data: PNG }]);
   for (let i = 0; i < 60 && !(await run(`!!document.querySelector(".media-preview, .attach-img")`)); i++) await sleep(500);
@@ -101,8 +34,8 @@ try {
 
   // Chrome in front copies the image (with a user gesture, through its own DevTools), then the app comes back
   const copyInChrome = async () => {
-    adb("reverse", "tcp:8765", "tcp:8765");
-    const at = `http://localhost:8765/?${Date.now()}`; // not a tab Chrome kept from before
+    adb("reverse", `tcp:${PORT}`, `tcp:${PORT}`);
+    const at = `http://localhost:${PORT}/?${Date.now()}`; // not a tab Chrome kept from before
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", at, "com.android.chrome");
     adb("forward", "tcp:9334", "localabstract:chrome_devtools_remote");
     let tab; // Chrome's DevTools come up with it, a while after a cold start
@@ -154,12 +87,9 @@ try {
   check("the image arrives whole", png && png.subarray(0, 8).equals(PNG.subarray(0, 8)) && png.readUInt32BE(16) === 1 && png.readUInt32BE(20) === 1, String(bytes?.length ?? bytes));
   check("nothing went past the fake", outside.length === 0, outside.join(" "));
 } finally {
-  ws.close();
   server.close();
-  adb("forward", "--remove", "tcp:9333");
-  adb("reverse", "--remove", "tcp:8765");
+  adb("reverse", "--remove", `tcp:${PORT}`);
   if (chromeTab) { adb("forward", "tcp:9334", "localabstract:chrome_devtools_remote"); await fetch(`http://127.0.0.1:9334/json/close/${chromeTab}`, { signal: AbortSignal.timeout(3000) }).catch(() => {}); adb("forward", "--remove", "tcp:9334"); }
-  adb("shell", "pm", "clear", PKG); // no test chat left behind
+  done();
 }
-console.log(`${results.filter(Boolean).length}/${results.length}`);
 process.exit(results.every(Boolean) ? 0 : 1);

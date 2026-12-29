@@ -49,7 +49,7 @@ function Code({ text }: { text: string }) {
   return <div className="scroll-x"><pre className="code"><code>{text}</code></pre></div>;
 }
 
-function Markdown({ src }: { src: string }) {
+export function Markdown({ src }: { src: string }) {
   const tokens = useMemo(() => new Lexer({ gfm: true }).lex(src), [src]);
   return <div className="md">{blocks(tokens)}</div>;
 }

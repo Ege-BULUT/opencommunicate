@@ -1,5 +1,5 @@
 // The app in Chromium against the in-memory GitHub: `npm run build -w app`, then
-//   node test/app.e2e.mjs [drafts|asks|status|info|read|quotes|keys|files|markdown|quota|update|dictate|voice|all]
+//   node test/app.e2e.mjs [drafts|asks|status|info|read|quotes|keys|files|previews|markdown|quota|update|dictate|voice|all]
 // CHROMIUM=<path> uses that browser instead of Playwright's. "all" leaves out dictate and voice, which need Whisper's files
 // (WHISPER_DIR=<a folder holding onnx-community/whisper-large-v3-turbo>) and a 16 kHz recording (VOICE_WAV=<file>);
 // GPU=1 runs it on WebGPU, in a visible window.
@@ -7,6 +7,8 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
+import JSZip from "jszip";
+import LZ from "lz-string";
 import { fakeGitHub } from "./fakegh.mjs";
 import { Bus, dmChannel, msgPath } from "../core/src/index.ts";
 import { setUpKeys } from "../core/src/e2e.ts";
@@ -22,7 +24,7 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   let f = path.join(dist, path.normalize(u.pathname));
   if (!f.startsWith(dist) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(dist, "index.html");
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png" };
+  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png", ".wasm": "application/wasm" };
   res.writeHead(200, { "Content-Type": types[path.extname(f)] ?? "application/octet-stream" });
   fs.createReadStream(f).pipe(res);
 });
@@ -60,6 +62,7 @@ async function setup(delay, args = [], routes = async () => false, prepare = asy
   });
   const session = { repo: REPO, token: "t", device: ege, source: "app", account: "ege" };
   await ctx.addInitScript(([s]) => {
+    if (window.top !== window) return; // a file's own frame
     if (sessionStorage.getItem("seeded")) return;
     sessionStorage.setItem("seeded", "1");
     localStorage.setItem("oc.chats", JSON.stringify({ chats: [s], active: s.repo, savedAt: Date.now() }));
@@ -759,6 +762,130 @@ if (only === "all" || only === "quota") {
 }
 
 // after an update, what's new since the version last opened here; on a Mac, the banner's Update downloads and restarts
+// every kind of file: a card with a look at what is in it, opened in the app; and what a hostile one can do
+if (only === "all" || only === "previews") {
+  const zip = async (files) => { const z = new JSZip(); for (const [n, t] of Object.entries(files)) z.file(n, t); return z.generateAsync({ type: "uint8array" }); };
+  const X = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", PKG = "http://schemas.openxmlformats.org/package/2006";
+  const rels = (...r) => `${X}<Relationships xmlns="${PKG}/relationships">${r.map(([id, type, target, mode]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"${mode ? ` TargetMode="${mode}"` : ""}/>`).join("")}</Relationships>`;
+  const types = (...t) => `${X}<Types xmlns="${PKG}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${t.map(([p, c]) => `<Override PartName="${p}" ContentType="application/vnd.openxmlformats-officedocument.${c}+xml"/>`).join("")}</Types>`;
+  const EVIL = `<img src=x onerror="top.hacked=1"><script>top.hacked=1</script>`, evil = EVIL.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const docx = await zip({
+    "[Content_Types].xml": types(["/word/document.xml", "wordprocessingml.document.main"]), "_rels/.rels": rels(["rId1", "officeDocument", "word/document.xml"]),
+    "word/_rels/document.xml.rels": rels(["rId5", "hyperlink", "javascript:top.hacked=1", "External"]),
+    "word/document.xml": `${X}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${REL}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>Meeting notes ${evil}</w:t></w:r></w:p><w:p><w:hyperlink r:id="rId5"><w:r><w:t>press me</w:t></w:r></w:hyperlink></w:p><w:p><m:oMath><m:d><m:e><m:r><m:t>x+1</m:t></m:r></m:e></m:d></m:oMath></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr></w:body></w:document>`,
+  });
+  const xlsx = await zip({
+    "[Content_Types].xml": types(["/xl/workbook.xml", "spreadsheetml.sheet.main"], ["/xl/worksheets/sheet1.xml", "spreadsheetml.worksheet"], ["/xl/worksheets/sheet2.xml", "spreadsheetml.worksheet"]), "_rels/.rels": rels(["rId1", "officeDocument", "xl/workbook.xml"]),
+    "xl/workbook.xml": `${X}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${REL}"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>`, "xl/_rels/workbook.xml.rels": rels(["rId1", "worksheet", "worksheets/sheet1.xml"], ["rId2", "worksheet", "worksheets/sheet2.xml"]),
+    "xl/worksheets/sheet1.xml": `${X}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${evil}</t></is></c><c r="B1"><v>1250.5</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Rent</t></is></c><c r="B3"><f>B1*2</f><v>2501</v></c></row></sheetData></worksheet>`,
+    "xl/worksheets/sheet2.xml": `${X}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>second sheet</t></is></c></row></sheetData></worksheet>`,
+  });
+  const tree = `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>`, P = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="${A}" xmlns:r="${REL}"`;
+  const colours = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"].map((c, i) => `<a:${c}><a:srgbClr val="${i === 1 || i === 3 ? "FFFFFF" : "202020"}"/></a:${c}>`).join(""), line = `<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>`;
+  const pptx = await zip({
+    "[Content_Types].xml": types(["/ppt/presentation.xml", "presentationml.presentation.main"], ["/ppt/slides/slide1.xml", "presentationml.slide"], ["/ppt/slideLayouts/slideLayout1.xml", "presentationml.slideLayout"], ["/ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster"], ["/ppt/theme/theme1.xml", "theme"]), "_rels/.rels": rels(["rId1", "officeDocument", "ppt/presentation.xml"]),
+    "ppt/presentation.xml": `${X}<p:presentation ${P}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`, "ppt/_rels/presentation.xml.rels": rels(["rId1", "slideMaster", "slideMasters/slideMaster1.xml"], ["rId2", "slide", "slides/slide1.xml"], ["rId3", "theme", "theme/theme1.xml"]),
+    "ppt/slides/slide1.xml": `${X}<p:sld ${P}><p:cSld><p:spTree>${tree}<p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="900000" y="900000"/><a:ext cx="7000000" cy="1500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="4000"/><a:t>First slide ${evil}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`, "ppt/slides/_rels/slide1.xml.rels": rels(["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"]),
+    "ppt/slideLayouts/slideLayout1.xml": `${X}<p:sldLayout ${P}><p:cSld><p:spTree>${tree}</p:spTree></p:cSld></p:sldLayout>`, "ppt/slideLayouts/_rels/slideLayout1.xml.rels": rels(["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"]),
+    "ppt/slideMasters/slideMaster1.xml": `${X}<p:sldMaster ${P}><p:cSld><p:spTree>${tree}</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>`, "ppt/slideMasters/_rels/slideMaster1.xml.rels": rels(["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"], ["rId2", "theme", "../theme/theme1.xml"]),
+    "ppt/theme/theme1.xml": `${X}<a:theme xmlns:a="${A}" name="t"><a:themeElements><a:clrScheme name="t">${colours}</a:clrScheme><a:fontScheme name="t"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="t"><a:fillStyleLst>${line.repeat(3)}</a:fillStyleLst><a:lnStyleLst>${`<a:ln w="9525">${line}</a:ln>`.repeat(3)}</a:lnStyleLst><a:effectStyleLst>${"<a:effectStyle><a:effectLst/></a:effectStyle>".repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${line.repeat(3)}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`,
+  });
+  const pdf = (() => { // two pages, in a font the file only names
+    const show = (t) => { const s = `BT /F1 36 Tf 60 700 Td (${t}) Tj ET`; return `<</Length ${s.length}>>stream\n${s}\nendstream`; };
+    const objs = [`<</Type/Catalog/Pages 2 0 R>>`, `<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>`, ...[5, 6].map((c) => `<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents ${c} 0 R/Resources<</Font<</F1 7 0 R>>>>>>`), show("Page one"), show("Page two"), `<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>`];
+    let out = "%PDF-1.4\n"; const at = objs.map((o, i) => { const p = out.length; out += `${i + 1} 0 obj${o}endobj\n`; return p; });
+    return `${out}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, "0")} 00000 n \n`).join("")}trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${out.length}\n%%EOF`;
+  })();
+  const el = (type, o) => ({ id: type, type, x: 0, y: 0, width: 200, height: 100, angle: 0, strokeColor: "#1971c2", backgroundColor: "#a5d8ff", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 7, isDeleted: false, ...o });
+  const drawing = JSON.stringify({ type: "excalidraw", version: 2, appState: { viewBackgroundColor: "#ffffff" }, files: {}, elements: [el("rectangle", {}), el("text", { x: 20, y: 30, width: 150, height: 25, text: EVIL, originalText: EVIL, fontSize: 20, fontFamily: 5, textAlign: "left", verticalAlign: "top", containerId: null, lineHeight: 1.25, link: "javascript:top.hacked=1" })] });
+  const note = (block) => `---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n# Excalidraw Data\n\n%%\n## Drawing\n${block}\n%%`;
+  const page1 = `<!doctype html><title>t</title><h1>Pick one</h1><button id="more">0</button><a id="out" href="https://example.com/x">out</a><button id="copy" onclick="navigator.clipboard.writeText('my answers').then(() => { this.textContent = 'copied'; }, (e) => { this.textContent = String(e); })">copy</button><p id="log"></p><script>
+    const b = document.getElementById("more"), log = []; b.textContent = localStorage.getItem("n") || 0; b.onclick = () => { b.textContent = +b.textContent + 1; localStorage.n = b.textContent; };
+    const tryIt = (n, f) => { try { f(); log.push(n + " worked"); } catch { log.push(n + " refused"); } };
+    tryIt("parent", () => parent.localStorage.length); tryIt("app", () => parent.document.title); tryIt("cookie", () => document.cookie); tryIt("database", () => indexedDB.open("opencommunicate").onsuccess = () => log.push("database read"));
+    tryIt("top", () => { top.location = "https://example.com/taken"; }); log.push("window " + (window.open("https://example.com/popup") ? "opened" : "refused"));
+    window.focus(); for (let i = 0; i < 9; i++) setTimeout(() => parent.postMessage({ ocPage: { open: "https://example.com/by-itself" } }, "*"), i * 700); setTimeout(() => { document.getElementById("log").textContent = log.join(", "); }, 300);
+  </script>`;
+  const files = { "report.pdf": pdf, "minutes.docx": docx, "budget.xlsx": xlsx, "talk.pptx": pptx, "rows.csv": `name;note\nAyşe;"${EVIL.replace(/"/g, '""')}"\n`, "read me.md": `# Title\n\n${EVIL}\n\n**bold** ![p](https://example.com/track.png)`, "log.txt": `line one\n${EVIL}`, "plan.excalidraw": drawing,
+    "idea.excalidraw.md": note("```compressed-json\n" + LZ.compressToBase64(drawing) + "\n```"), "idea2.excalidraw.md": note("```json\n" + drawing + "\n```"), "all.zip": await zip({ "a/one.txt": "1", [`${EVIL.replace(/\//g, "")}.txt`]: "2" }), "pick.html": page1, "broken.pdf": "not a pdf", "big.txt": "x\n".repeat(1.1e6), "tool.bin": new Uint8Array([0, 1, 2, 255]) };
+
+  const wanted = [];
+  const { bus, browser, page } = await setup(() => 0, [], async (_, u) => { wanted.push(u.href); return false; });
+  const wait = async (f, ms = 10000) => { for (let t = 0; t < ms; t += 100) { if (await f()) return true; await sleep(100); } return false; };
+  await page.evaluate(() => { window.opened = []; window.open = (u) => { window.opened.push(String(u)); return null; }; });
+  await Promise.resolve();
+  for (const [name, data] of Object.entries(files)) await bus.send(dm, agent, "", [{ name, data: typeof data === "string" ? new TextEncoder().encode(data) : data }]);
+  await openDm(page);
+  const card = (name) => page.locator(".file", { has: page.locator(`.file-name[title="${name}"]`) });
+  await card("tool.bin").waitFor({ timeout: 20000 });
+  const names = Object.keys(files), bare = ["broken.pdf", "big.txt", "tool.bin"];
+  for (const n of names) { await card(n).scrollIntoViewIfNeeded(); if (!bare.includes(n)) await card(n).locator(".file-look img").waitFor({ timeout: 10000 }).catch(() => {}); }
+  const looks = await Promise.all(names.map(async (n) => [n, await card(n).locator(".file-look img").count()]));
+  check("each card has a thumbnail made from what is in the file", looks.every(([n, c]) => c === (bare.includes(n) ? 0 : 1)), looks.filter(([n, c]) => c !== (bare.includes(n) ? 0 : 1)).join(" "));
+  check("a card says the name with its extension, and the size", (await card("idea.excalidraw.md").locator(".file-name").textContent()) === "idea.excalidraw.md" && /\d (B|KB|MB)/.test(await card("report.pdf").locator(".file-size").innerText()), await card("report.pdf").locator(".file-card").innerText());
+
+  const dialog = page.getByRole("dialog"), close = async () => { await dialog.getByRole("button", { name: "Close" }).click(); await dialog.waitFor({ state: "detached" }); };
+  const open = async (n) => { await card(n).locator(".file-card").click(); await dialog.waitFor(); };
+  const inside = async (n, want) => { await open(n); const body = dialog.frameLocator("iframe").locator("body"); const ok = await body.getByText(want).first().waitFor({ timeout: 10000 }).then(() => true, () => false); return [ok, body]; };
+  await open("report.pdf");
+  check("a PDF opens with its pages", await wait(async () => (await dialog.locator(".pdf-page canvas").count()) === 2 && (await dialog.locator(".pdf-page").count()) === 2));
+  check("a font the PDF only names is drawn", await dialog.locator(".pdf-page canvas").first().evaluate((c) => { const p = c.getContext("2d").getImageData(0, 0, c.width, c.height / 3).data; let n = 0; for (let i = 0; i < p.length; i += 4) if (p[i] < 90) n++; return n; }) > 100);
+  const wide = () => dialog.locator(".pdf-page").first().evaluate((e) => e.getBoundingClientRect().width), w0 = await wide();
+  await dialog.getByRole("button", { name: "Zoom in" }).click();
+  check("the zoom buttons make it bigger", Math.abs((await wide()) / w0 - 1.25) < 0.01, `${w0} ${await wide()}`);
+  check("saving is not offered in the viewer, only under the message", (await dialog.getByRole("button", { name: "Save to device" }).count()) === 0 && await card("report.pdf").getByRole("button", { name: "Save to device" }).count() === 1);
+  await close();
+  for (const [n, want] of [["minutes.docx", "Meeting notes"], ["budget.xlsx", "Rent"], ["talk.pptx", "First slide"], ["rows.csv", "Ayşe"], ["read me.md", "bold"], ["log.txt", "line one"], ["all.zip", "a/one.txt"], ["big.txt", "x"]]) {
+    const [ok, body] = await inside(n, want);
+    const shown = ["big.txt"].includes(n) || (await body.innerText()).includes(n === "all.zip" ? "<img src=x" : "<script>");
+    if (n === "minutes.docx") { await body.getByText("press me").click().catch(() => {}); check("an equation in a document does not stop it", (await body.locator("math").count()) === 1); }
+    if (n === "budget.xlsx") { await body.getByText("Notes", { exact: true }).click(); check("the other sheet is a tap away", await body.getByText("second sheet").isVisible()); }
+    check(`${n} opens in the app, its HTML as text`, ok && shown);
+    await close();
+  }
+  for (const n of ["plan.excalidraw", "idea.excalidraw.md", "idea2.excalidraw.md"]) {
+    await open(n);
+    check(`${n} opens as a drawing`, await dialog.locator("img").waitFor({ timeout: 10000 }).then(() => dialog.locator("img").evaluate((i) => i.decode().then(() => i.naturalWidth >= 200)), () => false));
+    await close();
+  }
+  await open("broken.pdf");
+  check("a broken file says so, and the app goes on", await dialog.locator(".lightbox-note").getByText("can't be shown", { exact: false }).waitFor({ timeout: 10000 }).then(() => true, () => false), await dialog.innerText());
+  await close();
+  check("a big file has its thumbnail once it was opened", await wait(async () => (await card("big.txt").locator(".file-look img").count()) === 1));
+
+  // a page that tries things
+  let asked = 0;
+  page.on("dialog", (d) => { asked++; d.dismiss(); });
+  let [ok, body] = await inside("pick.html", "Pick one");
+  await wait(async () => (await body.locator("#log").innerText()) !== "");
+  const log = await body.locator("#log").innerText();
+  check("a sent page runs, away from the app, its storage, its window and pop-ups", ok && !/worked|opened|read/.test(log.replace("top worked", "")) && page.url().startsWith(base), log);
+  check("it can't open a site by itself", (await page.evaluate(() => window.opened)).length === 0, JSON.stringify(await page.evaluate(() => window.opened)));
+  await sleep(6500);
+  check("nor later, when nobody has tapped it; the app asked once", (await page.evaluate(() => window.opened)).length === 0 && asked === 1, `${asked} ${JSON.stringify(await page.evaluate(() => window.opened))}`);
+  await body.locator("#more").click(); await body.locator("#more").click();
+  await body.locator("#copy").click();
+  check("its copy button copies", await wait(async () => (await body.locator("#copy").innerText()) === "copied", 3000), await body.locator("#copy").innerText());
+  await body.locator("#out").click();
+  check("a link the person taps opens outside", await wait(async () => (await page.evaluate(() => window.opened)).join() === "https://example.com/x", 3000), JSON.stringify(await page.evaluate(() => window.opened)));
+  await close();
+  [ok, body] = await inside("pick.html", "Pick one");
+  check("what the page kept is there the next time", (await body.locator("#more").innerText()) === "2", await body.locator("#more").innerText());
+  await body.locator("#more").press("Escape");
+  check("Escape inside the page closes it", await dialog.waitFor({ state: "detached", timeout: 3000 }).then(() => true, () => false));
+  check("nothing in a file ran in the app", (await page.evaluate(() => window.hacked)) === undefined);
+  check("showing files asked nobody outside for anything", wanted.filter((u) => /example\.com/.test(u)).length === 0, wanted.join(" ").slice(0, 300));
+
+  const [down] = await Promise.all([page.waitForEvent("download"), card("budget.xlsx").getByRole("button", { name: "Save to device" }).click()]);
+  check("Save to device downloads it", down.suggestedFilename() === "budget.xlsx" && fs.readFileSync(await down.path()).equals(Buffer.from(files["budget.xlsx"])));
+  await page.locator("input[type=file]").first().setInputFiles({ name: "plan.pdf", mimeType: "application/pdf", buffer: Buffer.from(pdf) });
+  await page.locator("textarea").fill("the plan"); await page.locator("textarea").press("Enter");
+  let sent; await wait(async () => (sent = (await bus.history(dm)).find((m) => m.text === "the plan")));
+  check("a document is sent with a small thumbnail", /^data:image\//.test(sent?.files?.[0]?.thumb ?? "") && sent.files[0].thumb.length < 6000, String(sent?.files?.[0]?.thumb?.length));
+  await browser.close();
+}
+
 if (only === "all" || only === "update") {
   const version = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "app", "package.json"), "utf8")).version;
   const dmg = "https://github.com/Ege-BULUT/opencommunicate/releases/download/v9.9.9/OpenCommunicate-9.9.9-mac-arm64.dmg";

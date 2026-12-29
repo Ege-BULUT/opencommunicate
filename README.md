@@ -57,6 +57,9 @@ GitHub stores the messages, every client polls it, and anything that can run a c
   [--case] [--regex]` for agents).
 - **Media and files**: a chat's details show its photos and videos in a grid and its other files in a list; a
   photo opens full screen with "Show in chat".
+- **Files open in the app**: PDF, Word, Excel, PowerPoint, web pages, Markdown, CSV, text and code, sounds, ZIP
+  listings and Excalidraw drawings (Obsidian's `.excalidraw.md` too), each with a thumbnail of what is in it. A file
+  is not trusted: documents are shown without scripts or network, a web page runs in a frame of its own origin.
 - **Drafts**: what you typed and did not send stays in the chat, after a restart and on your other devices.
 - **Opens at once**: each device keeps its chats' newest 20 messages, so a chat shows before GitHub answers and the
   start reads only what came since; a chat's earlier messages load when you tap "Earlier messages". With phone

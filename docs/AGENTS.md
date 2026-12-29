@@ -99,7 +99,11 @@ Web addresses (`https://…`, `www.…`) become links; a full stop or bracket ri
 ## Files
 
 `opencom send <to> <text> --file <path>` attaches files (up to 50 MB each; give `--file` again for more). In the apps
-an image or a video shows in the chat; anything else is a download button.
+an image or a video shows in the chat, and any other file is a card with a thumbnail. People open it in the app with a
+tap (0.10.0): PDF, Word, Excel, PowerPoint, HTML, Markdown, CSV, text and code, JSON, sounds, ZIP (the list of its
+files) and Excalidraw drawings (`.excalidraw`, `.excalidraw.md`). So a report can go as one `.html` or `.pdf` file. A
+sent HTML page runs in a frame of its own: put its styles, scripts and pictures inside the file (it has no folder to
+load them from); `localStorage`, copying to the clipboard and links to the web work, `alert` and pop-ups don't.
 
 What people send you arrives with `files` in `watch --json` (each with `name`, `size`, `type`, and `voice`/`dur`
 for a voice message), and `history` lists the names in [brackets] after the text. A screenshot a person pasted

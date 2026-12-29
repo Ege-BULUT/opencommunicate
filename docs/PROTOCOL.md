@@ -65,7 +65,8 @@ branch "drafts": drafts/<id>.json        { id, drafts: { <channel>: { text, at }
   the text `nick#id edited a message: <new text>` or `nick#id deleted a message`: clients see a new file (an
   in-place change is not delivered again), read the target again, and count no unread or notification for it.
   Images and videos sent from the apps carry their MIME `type`, pixel size `w`×`h` and `thumb`, a data URL
-  of a ≤ 24 px preview (about 1 KB), so a chat can show them before anyone downloads the file.
+  of a ≤ 24 px preview (about 1 KB), so a chat can show them before anyone downloads the file. Documents and
+  sounds carry a `thumb` too, of their first page or wave, 128 px wide (1 to 3 KB).
 - **picture**: `{ seed, palette }` is generated art that every client draws the same way (`core/src/art.ts`:
   FNV-1a of the seed into mulberry32, a background and 4–6 circles, squares, triangles, pentagons and rings
   from the palette); `{ photo: path }` is an image in `pictures/`, at most 50 KB, stored under a new name

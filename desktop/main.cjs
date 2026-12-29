@@ -33,6 +33,8 @@ function createWindow() {
   win.once("ready-to-show", () => win.show());
   const external = (url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); };
   win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: "deny" }; });
+  // a web page sent as a file runs in a frame: it can't start other apps (mailto:, zoommtg:) by itself
+  win.webContents.on("will-frame-navigate", (e) => { if (!e.isMainFrame && !/^(blob|data|about|https?):/.test(e.url)) e.preventDefault(); });
   win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith("app://")) { e.preventDefault(); external(url); } });
   // macOS: closing the window keeps the app (and the chat) running; the Dock icon brings it back
   win.on("close", (e) => { if (process.platform === "darwin" && !quitting) { e.preventDefault(); win.hide(); } });

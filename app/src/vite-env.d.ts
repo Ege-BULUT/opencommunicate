@@ -5,3 +5,6 @@ declare const __APP_VERSION__: string;
 declare const __NEWS__: Record<string, Record<string, { title: string; text: string }[]>>;
 /** A file Vite copies into the build, imported as its URL. */
 declare module "*?url" { const url: string; export default url; }
+/** A module Vite builds as a worker. */
+declare module "*?worker" { const W: new () => Worker; export default W; }
+declare module "pdfjs-dist/legacy/build/pdf.min.mjs" { export * from "pdfjs-dist"; }

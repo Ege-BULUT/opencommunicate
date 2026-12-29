@@ -35,18 +35,33 @@ export async function openLink(url: string, inApp = true): Promise<void> {
   else window.open(url, "_blank", "noopener");
 }
 
-/** Hands a received file to the person: a download on the desktop, the share sheet on the phone. */
-export async function saveFile(name: string, data: Uint8Array): Promise<void> {
+// The app's own plugin (FilesPlugin.java): "Open with" and Downloads. Capacitor's Share only offers apps to send a
+// file to, so a page offered no browser.
+const Files = registerPlugin<{ open(o: { uri: string; type: string }): Promise<void>; save(o: { uri: string; type: string }): Promise<{ saved: boolean }> }>("Files");
+/** The file in the phone's cache, under its own name (the other app shows it), in a folder of its own. */
+const cached = async (name: string, data: Uint8Array) => (await Filesystem.writeFile({
+  path: `opencommunicate/${Date.now()}/${name.replace(/[/\\:*?"<>|\0-\x1f]+/g, "_").replace(/^\.+/, "_").slice(-120) || "file"}`, data: toBase64(data), directory: Directory.Cache, recursive: true,
+})).uri;
+
+/** Phone: the apps that open this type of file, to pick from (a browser for a page, a reader for a PDF). */
+export async function openWith(name: string, type: string, data: Uint8Array): Promise<void> {
+  await Files.open({ uri: await cached(name, data), type });
+}
+
+/** Keeps a received file on the device: a download on the desktop, the phone's Downloads (false: before Android 10
+ *  the share sheet, which says so itself). */
+export async function saveFile(name: string, data: Uint8Array, type = ""): Promise<boolean> {
   if (native()) {
-    const path = `opencommunicate/${Date.now()}-${name}`;
-    const { uri } = await Filesystem.writeFile({ path, data: toBase64(data), directory: Directory.Cache, recursive: true });
+    const uri = await cached(name, data);
+    if ((await Files.save({ uri, type })).saved) return true;
     await Share.share({ title: name, url: uri, dialogTitle: name });
-    return;
+    return false;
   }
   const url = URL.createObjectURL(new Blob([data as BlobPart]));
   const a = Object.assign(document.createElement("a"), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  return false;
 }
 
 export const imageUrl = (name: string, data: Uint8Array) => {
