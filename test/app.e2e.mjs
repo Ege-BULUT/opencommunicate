@@ -1,5 +1,5 @@
 // The app in Chromium against the in-memory GitHub: `npm run build -w app`, then
-//   node test/app.e2e.mjs [drafts|asks|status|info|read|quotes|keys|files|previews|markdown|quota|update|dictate|voice|all]
+//   node test/app.e2e.mjs [drafts|asks|status|info|read|quotes|keys|files|previews|back|markdown|quota|update|dictate|voice|all]
 // CHROMIUM=<path> uses that browser instead of Playwright's. "all" leaves out dictate and voice, which need Whisper's files
 // (WHISPER_DIR=<a folder holding onnx-community/whisper-large-v3-turbo>) and a 16 kHz recording (VOICE_WAV=<file>);
 // GPU=1 runs it on WebGPU, in a visible window.
@@ -537,7 +537,7 @@ if (only === "all" || only === "search") {
   await sleep(300);
   check("Escape closes it, and its marks go", !(await bar.count()) && !(await page.locator(".item.found").count()) && (await marked()) === "|");
 
-  const was = await page.evaluate(() => history.state?.ocBack); // the open chat's own (back goes to the list on a phone)
+  const was = await page.evaluate(() => history.state?.ocDepth); // the open chat's own (back goes to the list on a phone)
   await page.locator('.chat-head button[aria-label="Chat details"]').click();
   const tabs = page.locator(".channel-card .seg[role=tablist] button");
   await page.locator(".gallery .tile").scrollIntoViewIfNeeded();
@@ -553,7 +553,7 @@ if (only === "all" || only === "search") {
   await sleep(400);
   const shot = (await bus.history(dm)).find((m) => m.text === "the screenshot");
   check("Show in chat closes both and goes to its message", !(await view.count()) && !(await page.locator(".channel-card").count()) && (await page.locator(`#m-${shot.id}`).isVisible()));
-  check("…leaving nothing of theirs for back to close", (await page.evaluate(() => history.state?.ocBack)) === was);
+  check("…leaving nothing of theirs for back to close", (await page.evaluate(() => history.state?.ocDepth)) === was);
   await page.locator('.chat-head button[aria-label="Chat details"]').click();
   await tabs.nth(1).click();
   check("the files tab lists the other files", (await page.locator(".file-list .file-row").textContent()).includes("notes.txt"));
@@ -883,6 +883,44 @@ if (only === "all" || only === "previews") {
   await page.locator("textarea").fill("the plan"); await page.locator("textarea").press("Enter");
   let sent; await wait(async () => (sent = (await bus.history(dm)).find((m) => m.text === "the plan")));
   check("a document is sent with a small thumbnail", /^data:image\//.test(sent?.files?.[0]?.thumb ?? "") && sent.files[0].thumb.length < 6000, String(sent?.files?.[0]?.thumb?.length));
+  await browser.close();
+}
+
+// back goes one step at a time, however things were opened and closed (the phone app's own back: test/android/back.mjs)
+if (only === "all" || only === "back") {
+  const { bus, browser, page } = await setup(() => 0);
+  await bus.send(dm, agent, "the page", [{ name: "steps.html", data: new TextEncoder().encode(`<a id="go" href="#b">b</a><button id="push" onclick="for (let i = 0; i < 3; i++) history.pushState({ i }, '')">push</button><p id="b">b</p>`) }]);
+  const m = await bus.send(dm, agent, "a message to act on", []);
+  const depth = () => page.evaluate(() => history.state?.ocDepth ?? 0), chat = page.locator(".layout.view-chat"), dialog = page.getByRole("dialog"), row = page.locator(`#m-${m.id} .msg`);
+  const settled = async (n) => { for (let i = 0; i < 60; i++) { if ((await depth()) === n) { await sleep(250); if ((await depth()) === n) return true; } await sleep(100); } return false; };
+  await page.locator(".filter input").fill("claude");
+  await openDm(page);
+  await row.waitFor({ timeout: 15000 });
+  check("a chat opened from a search is one step", await settled(1) && await chat.count() === 1, String(await depth()));
+  await row.click({ button: "right" });
+  const menu = page.getByRole("menuitem", { name: "Info", exact: false }).first();
+  await menu.waitFor();
+  check("a message's menu is a step", await settled(2));
+  await menu.click();
+  await dialog.waitFor();
+  check("what the menu opens takes its place, and stays open", await settled(2) && await dialog.count() === 1, String(await depth()));
+  await page.goBack();
+  check("back closes it, not the chat", await settled(1) && !(await dialog.count()) && await chat.count() === 1);
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Select" }).click();
+  await page.locator(".select-bar").waitFor();
+  check("selecting messages is a step", await settled(2));
+  await page.goBack();
+  check("back ends the selection", await settled(1) && !(await page.locator(".select-bar").count()) && await chat.count() === 1);
+  await page.locator(".file-card").click();
+  const frame = dialog.frameLocator("iframe");
+  await frame.locator("#push").click(); await frame.locator("#go").click();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  check("a page's own steps are gone with it", await settled(1) && !(await dialog.count()) && await chat.count() === 1, String(await depth()));
+  await page.goBack();
+  check("then back goes to the chats, with the search as it was", await settled(1) && await chat.count() === 0 && (await page.locator(".filter input").inputValue()) === "claude", String(await depth()));
+  await page.goBack();
+  check("and back again empties the search", await settled(0) && (await page.locator(".filter input").inputValue()) === "", String(await depth()));
   await browser.close();
 }
 

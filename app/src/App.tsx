@@ -19,35 +19,44 @@ import { accountProblem, canSignIn, checkAccount, claim, clearChats, clearSignIn
 const POLL_MS = 4000;
 const PULL = 56; // how far (after damping) the chat list is pulled down before letting go refreshes it
 
-/* Back: an open dialog, picture or (on a phone) chat adds a browser history entry, so the phone's back
-   gesture, the browser's Back and a mouse's back button close it instead of doing nothing or leaving. */
-// entries of things closed on screen at the same moment (a sheet and the picture opened from it), dropped together
-let backs = 0;
+/* Back always goes one step: the phone's back gesture, the browser's Back and a mouse's back button close what was
+   opened last (a full screen video, a picture, a dialog, a selection, on a phone the chat) and nothing under it. */
+const layers: { close: () => void }[] = []; // what is open, the newest last
 function useBack(open: boolean, close: () => void) {
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
     if (!open) return;
-    const id = Math.random().toString(36).slice(2);
-    history.pushState({ ocBack: id }, "");
-    let popped = false;
-    const onPop = () => { if (history.state?.ocBack !== id) { popped = true; closeRef.current(); } };
-    window.addEventListener("popstate", onPop);
-    return () => {
-      window.removeEventListener("popstate", onPop);
-      // closed on screen: drop our entry, with any others closed in the same moment (one at a time, the second
-      // would find the first's entry still on top)
-      if (!popped && history.state?.ocBack && !backs++) setTimeout(() => { const n = backs; backs = 0; history.go(-n); });
-    };
+    const layer = { close: () => closeRef.current() };
+    layers.push(layer);
+    settle();
+    return () => { layers.splice(layers.indexOf(layer), 1); settle(); };
   }, [open]);
 }
-// Android: the WebView doesn't count pushState entries in canGoBack, so go by our own entry; with nothing
-// left to close, back puts the app in the background, as other chat apps do
-// (a reloaded page would otherwise leave the old page's listener behind, and each press would count twice)
-if (native()) {
-  const listener = NativeApp.addListener("backButton", () => { if (history.state?.ocBack) history.back(); else NativeApp.minimizeApp(); });
-  window.addEventListener("pagehide", () => { listener.then((l) => l.remove()); });
+// In a browser each open layer has a history entry, brought in line a moment after things open or close: a dialog
+// that closes as another opens changes nothing.
+const depth = () => Number(history.state?.ocDepth ?? 0);
+let settling: ReturnType<typeof setTimeout> | undefined;
+function settle(wait = 0, tries = 50) {
+  if (native()) return;
+  clearTimeout(settling);
+  settling = setTimeout(() => {
+    const extra = depth() - layers.length;
+    for (let d = depth() + 1; d <= layers.length; d++) history.pushState({ ocDepth: d }, "");
+    // a web page shown in the app leaves entries of its own among ours, so one go may not be enough
+    if (extra > 0 && tries) { history.go(-extra); settle(100, tries - 1); }
+  }, wait);
 }
+if (native()) {
+  // with nothing left to close, back puts the app in the background, as other chat apps do
+  const listener = NativeApp.addListener("backButton", () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (layers.length) layers.at(-1)!.close();
+    else NativeApp.minimizeApp();
+  });
+  // (a reloaded page would otherwise leave the old page's listener behind, and each press would count twice)
+  window.addEventListener("pagehide", () => { listener.then((l) => l.remove()); });
+} else window.addEventListener("popstate", () => { layers.slice(depth()).reverse().forEach((l) => l.close()); settle(); });
 
 /* Reads from GitHub that are still waiting when the app comes back are given up: started before the phone slept,
    their connection may be gone, and the poll would wait on them (minutes, with no answer) rather than look again
@@ -1150,7 +1159,10 @@ function Chat({ session, onSession, onSignOut, chats, activity, onOpen, onAdd }:
 
   const open = (ch: string) => { if (ch !== active) setChatSearch(false); setActive(ch); setMobileView("chat"); };
   const narrow = useNarrow();
+  useBack(narrow && mobileView === "list" && !!filter, () => setFilter(""));
   useBack(narrow && mobileView === "chat", () => setMobileView("list"));
+  useBack(selected !== null, () => setSelected(null));
+  useBack(menu !== null, () => setMenu(null));
   const peer = isDm(active) ? devices.find((d) => d.id === dmPeer(active, me.id)) : undefined;
   const headAvatar = peer ? <Avatar name={peer.nick} seed={peer.id} shape={peer.kind === "agent" ? "agent" : "person"} online={online(peer.id)} size={36} picture={pictureOf(peer)} />
     : <Avatar name={activeGroup?.name ?? "all"} seed={activeGroup?.channel ?? "all"} shape="group" size={36} />;
@@ -1205,6 +1217,7 @@ function Chat({ session, onSession, onSignOut, chats, activity, onOpen, onAdd }:
     return deliver(u.channel, u.text, u.payload, u.opts);
   };
   const [editing, setEditing] = useState<Message | null>(null);
+  useBack(editing !== null, () => setEditing(null));
   useEffect(() => { setEditing(null); flushDrafts(); }, [active, flushDrafts]);
   const amend = async (m: Message, text: string | null) => {
     try {
@@ -2412,7 +2425,6 @@ function Pinned({ pins, loaded, bus, me, onUnpin, onOpen }: { pins: Pin[]; loade
 
 /** Pick a chat to forward the selected messages into: #all, a group, or a person/agent. */
 function ChatPicker({ me, devices, groups, count, onPick, onClose }: { me: Device; devices: Device[]; groups: Group[]; count: number; onPick: (channel: string) => void; onClose: () => void }) {
-  useBack(true, onClose);
   const [q, setQ] = useState("");
   const match = (label: string) => label.toLocaleLowerCase(LOCALE).includes(q.trim().toLocaleLowerCase(LOCALE));
   const myGroups = groups.filter((g) => g.members.includes(me.id));

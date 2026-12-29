@@ -257,6 +257,7 @@ export function answersTo(ask: Pick<Message, "id">, list: Message[]): Record<str
 
 export const rand = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => (b % 36).toString(36)).join("");
 const slug = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "grup";
+let lastMade = 0; // no two messages made here share a millisecond: they sort by id, and several forwarded at once would come out shuffled
 export const stamp = (d = new Date()) => d.toISOString().replace(/[-:]/g, "").replace(/\.(\d{3})Z$/, "$1Z");
 
 // ---------- base64 that works in Node and browsers ----------
@@ -792,7 +793,8 @@ export class Bus {
 
   // ---------- messages ----------
   newMessage(channel: string, from: Device, text: string, extra: Partial<Message> = {}): Message {
-    return { v: 1, id: `${stamp()}-${from.id}-${rand(6)}`, channel, from: from.id, fromNick: from.nick, ts: new Date().toISOString(), text, ...extra };
+    const at = new Date((lastMade = Math.max(Date.now(), lastMade + 1)));
+    return { v: 1, id: `${stamp(at)}-${from.id}-${rand(6)}`, channel, from: from.id, fromNick: from.nick, ts: at.toISOString(), text, ...extra };
   }
 
   /** `ask`: choices for the reader to pick from (see checkChoices); `answer`: this answers `replyTo`, an ask. */

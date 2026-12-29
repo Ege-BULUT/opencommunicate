@@ -72,3 +72,8 @@ test("only the author", async () => {
   await assert.rejects(bus.amend(me, { channel: ch, id: "nope" }, "x"), /No such message/);
   assert.equal(commits.length, 0);
 });
+
+test("messages made at the same moment keep their order", () => {
+  const { bus } = fakeBus({}), ids = Array.from({ length: 200 }, () => bus.newMessage(ch, me, "x").id);
+  assert.deepEqual([...ids].sort(), ids);
+});

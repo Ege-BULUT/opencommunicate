@@ -38,10 +38,15 @@ export async function openLink(url: string, inApp = true): Promise<void> {
 // The app's own plugin (FilesPlugin.java): "Open with" and Downloads. Capacitor's Share only offers apps to send a
 // file to, so a page offered no browser.
 const Files = registerPlugin<{ open(o: { uri: string; type: string }): Promise<void>; save(o: { uri: string; type: string }): Promise<{ saved: boolean }> }>("Files");
-/** The file in the phone's cache, under its own name (the other app shows it), in a folder of its own. */
-const cached = async (name: string, data: Uint8Array) => (await Filesystem.writeFile({
-  path: `opencommunicate/${Date.now()}/${name.replace(/[/\\:*?"<>|\0-\x1f]+/g, "_").replace(/^\.+/, "_").slice(-120) || "file"}`, data: toBase64(data), directory: Directory.Cache, recursive: true,
-})).uri;
+/** The file in the phone's cache, under its own name (the other app shows it), in a folder of its own; those of
+ *  earlier days go. */
+async function cached(name: string, data: Uint8Array): Promise<string> {
+  const at = { directory: Directory.Cache, recursive: true };
+  const old = await Filesystem.readdir({ path: "opencommunicate", directory: Directory.Cache }).catch(() => ({ files: [] }));
+  for (const f of old.files) if (Number(f.name) < Date.now() - 864e5) await Filesystem.rmdir({ path: `opencommunicate/${f.name}`, ...at }).catch(() => {});
+  const safe = name.replace(/[/\\:*?"<>|\0-\x1f]+/g, "_").replace(/^\.+/, "_").slice(-120) || "file";
+  return (await Filesystem.writeFile({ path: `opencommunicate/${Date.now()}/${safe}`, data: toBase64(data), ...at })).uri;
+}
 
 /** Phone: the apps that open this type of file, to pick from (a browser for a page, a reader for a PDF). */
 export async function openWith(name: string, type: string, data: Uint8Array): Promise<void> {
