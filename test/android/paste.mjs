@@ -48,7 +48,7 @@ try {
     cws.close();
     chromeTab = tab.id;
     adb("forward", "--remove", "tcp:9334");
-    adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1"); // as its icon would
+    adb("shell", "am", "start", "-n", `${PKG}/.MainActivity`); // as its icon would
     await sleep(1500);
     return said;
   };
