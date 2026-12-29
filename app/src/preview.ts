@@ -97,10 +97,13 @@ export async function look(f: Pick<FileRef, "name">, data: Uint8Array, first = f
 }
 
 /** What goes ahead of a web page in its frame. Its origin is a one-off, where a browser refuses localStorage and most
- *  pages that use it stop: it gets a stand-in, kept with the file by the app. Links to the web open outside. */
+ *  pages that use it stop: it gets a stand-in, kept with the file by the app. Copying falls back to the older way where
+ *  such a frame may not write to the clipboard. Links to the web open outside. */
 export function pageHtml(html: string, kept: string): string {
   const saved = (/^\{/.test(kept) ? kept : "{}").replace(/</g, "\\u003c");
   const run = `(()=>{const tell=(m)=>parent.postMessage({ocPage:m},"*");for(const area of ["localStorage","sessionStorage"]){const own=area==="localStorage"?${saved}:{},has=(k)=>Object.hasOwn(own,k),keep=()=>{if(area==="localStorage")tell({keep:JSON.stringify(own)})};const api={getItem:(k)=>has(k)?own[k]:null,setItem(k,v){own[k]=String(v);keep()},removeItem(k){delete own[k];keep()},clear(){for(const k of Object.keys(own))delete own[k];keep()},key:(i)=>Object.keys(own)[i]??null};try{Object.defineProperty(window,area,{configurable:true,value:new Proxy(own,{get:(t,k)=>k==="length"?Object.keys(t).length:Object.hasOwn(api,k)?api[k]:has(k)?t[k]:undefined,set:(t,k,v)=>(api.setItem(k,v),true),deleteProperty:(t,k)=>(api.removeItem(k),true)})})}catch{}}
+const clip=navigator.clipboard,first=clip?.writeText.bind(clip),second=async(t)=>{const x=document.createElement("textarea");x.value=t;x.style.cssText="position:fixed;top:0;opacity:0";document.body.append(x);x.select();const ok=document.execCommand("copy");x.remove();if(!ok)throw new DOMException("Copying was refused","NotAllowedError")},writeText=(t)=>first?first(t).catch(()=>second(t)):second(t);
+try{if(clip)clip.writeText=writeText;else Object.defineProperty(navigator,"clipboard",{value:{writeText}})}catch{}
 addEventListener("click",(e)=>{const a=e.target.closest?.("a[href]");if(a&&!e.defaultPrevented&&/^https?:/.test(a.href)){e.preventDefault();tell({open:a.href})}});addEventListener("keydown",(e)=>{if(e.key==="Escape"&&!e.defaultPrevented)tell({close:true})})})()`;
   return `${/^\s*(<!--[\s\S]*?-->\s*)*<!doctype/i.test(html) ? "<!doctype html>" : ""}<script>${run}</script>${html}`;
 }

@@ -556,7 +556,7 @@ if (only === "all" || only === "search") {
   check("…leaving nothing of theirs for back to close", (await page.evaluate(() => history.state?.ocBack)) === was);
   await page.locator('.chat-head button[aria-label="Chat details"]').click();
   await tabs.nth(1).click();
-  check("the files tab lists the other files", (await page.locator(".file-list .file-row").innerText()).includes("notes.txt"));
+  check("the files tab lists the other files", (await page.locator(".file-list .file-row").textContent()).includes("notes.txt"));
   await browser.close();
 }
 
